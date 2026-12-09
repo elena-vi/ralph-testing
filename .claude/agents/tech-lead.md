@@ -36,7 +36,7 @@ git diff main...HEAD
 
 **Migrations.** If the issue added one, confirm it was generated rather than hand-written, that it follows the current state of `prisma/migrations/`, and that any new column is nullable or carries an explicit default.
 
-**Documentation.** Confirm the change is reflected wherever it needs to be, including `README.md` for a new API endpoint and `AGENTS.md` or `.claude/CLAUDE.md` where a convention changed.
+**Documentation.** Confirm the change is reflected wherever it needs to be, including `README.md` for a new API endpoint, and both `AGENTS.md` and `.claude/CLAUDE.md` where a convention changed, since the two are kept in step.
 
 **Plan adherence.** Confirm the implementation matches the file change table and design constraints in the plan. A deviation may well be an improvement, but it must be called out and justified rather than passing silently.
 
