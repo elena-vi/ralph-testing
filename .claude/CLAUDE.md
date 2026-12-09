@@ -4,7 +4,7 @@
 
 A full-stack CRM demo application built on the `simple-vite-react-express` template. It manages contacts, tasks and projects, with a React client talking to an Express API backed by PostgreSQL through Prisma.
 
-This repository is driven by the slack-ralph loop. Anything project-specific lives in this file rather than in slack-ralph itself.
+This repository is driven by the slack-ralph loop. Anything project-specific lives in this file rather than in slack-ralph itself. A Kiro run reads `AGENTS.md` instead, so the two files are kept in step and changed in the same pull request.
 
 ## Stack
 

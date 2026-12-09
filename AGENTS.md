@@ -18,7 +18,7 @@ This repository is driven by the slack-ralph loop. Anything project-specific liv
 - **Package manager**, npm. A stray `yarn.lock` is present but unused, so always use npm and `package-lock.json`.
 - **CI**, GitHub Actions, defined in `.github/workflows/ci.yml`.
 
-### Codebase layout
+## Codebase layout
 
 Use this to orient before planning or implementing. Follow the existing patterns in each location rather than introducing new ones.
 
@@ -43,7 +43,7 @@ Use this to orient before planning or implementing. Follow the existing patterns
 
 When writing a plan, cite real files from these directories as the patterns to follow, for example "follow `src/server/services/contact.service.js`".
 
-### Key files
+## Key files
 
 | File | Purpose |
 | --- | --- |
@@ -246,6 +246,6 @@ gh label create blocked --color D93F0B --description "Issue is blocked and needs
 
 ## Permissions
 
-slack-ralph writes the permission rules for each Kiro run into that run's own Kiro home. They allow reading, writing, the shell and the agents in `.kiro/agents/`, and they deny Kiro's own bundled agents. This repository therefore commits no Kiro permissions or settings, and nothing in it constrains an unattended run.
+slack-ralph writes the permission rules for each Kiro run into that run's own Kiro home. They allow reading, writing, the shell and each agent in `.kiro/agents/` whose name holds only lower-case letters, digits and single hyphens, and they deny Kiro's own bundled agents. An agent with any other name is skipped, so Kiro denies it. This repository therefore commits no Kiro permissions or settings, and nothing in it constrains an unattended run.
 
 The rule that protects `main` is the PR Standards section above, which no agent may deviate from.
