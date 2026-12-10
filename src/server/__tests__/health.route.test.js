@@ -70,6 +70,28 @@ function createTestAppWithSecurity() {
 }
 
 /**
+ * Build an app on a fresh module graph, so src/server/config/index.js re-reads
+ * NODE_ENV and the health route's config.isDevelopment is recomputed for this app
+ * @param {string|undefined} nodeEnv - Value NODE_ENV takes while the modules load,
+ *   or undefined to unset the variable entirely
+ * @returns {Promise<{app: import('express').Express, service: Object, isDevelopment: boolean}>}
+ *   The app, the stubbed health service that app's route calls, and the
+ *   isDevelopment flag the app was built with
+ */
+async function createAppForEnv(nodeEnv) {
+  vi.stubEnv("NODE_ENV", nodeEnv);
+  vi.resetModules();
+  const { default: freshService } = await import("../services/health.service.js");
+  const { default: freshRoutes } = await import("../routes/v1/health.route.js");
+  const { default: freshConfig } = await import("../config/index.js");
+
+  const app = express();
+  app.use(express.json());
+  app.use(freshConfig.apiPrefix, freshRoutes);
+  return { app, service: freshService, isDevelopment: freshConfig.isDevelopment };
+}
+
+/**
  * Send the same request repeatedly and collect the status codes
  * @param {import('express').Express} app - The application under test
  * @param {string} method - Lowercase HTTP method to send, for example "get" or "post"
@@ -136,10 +158,13 @@ describe("Health Routes", () => {
     });
 
     /**
-     * Issue 2 edge case 3: uptime close to zero just after the server starts is
-     * served as a small positive number, not rounded to zero or stringified
+     * Issue 2 edge case 3 at the route layer: the route passes a sub-second
+     * uptime through to the body as a small positive number rather than
+     * rounding or stringifying it. That the service itself does not round is
+     * proved against the real service in health.route.integration.test.js and
+     * health.service.test.js, which this stubbed test cannot show.
      */
-    it("serves a sub-second uptime unrounded", async () => {
+    it("passes a sub-second uptime through to the body unchanged", async () => {
       const mockHealth = {
         status: "ok",
         uptime: 0.004,
@@ -152,15 +177,14 @@ describe("Health Routes", () => {
 
       expect(res.status).toBe(200);
       expect(res.body.data).toEqual(mockHealth);
-      expect(typeof res.body.data.uptime).toBe("number");
-      expect(res.body.data.uptime).toBeGreaterThan(0);
     });
 
     /**
-     * Issue 1 edge case 2 at the route layer: a long-running server's uptime is
-     * served in full, with no clamping of large values
+     * Issue 1 edge case 2 at the route layer: the route passes a long-running
+     * server's uptime through in full, with no clamping of large values. That
+     * the service reports such values is proved in health.service.test.js.
      */
-    it("serves a multi-week uptime without clamping it", async () => {
+    it("passes a multi-week uptime through to the body unchanged", async () => {
       const mockHealth = {
         status: "ok",
         uptime: 86400 * 30, // 30 days in seconds
@@ -290,21 +314,6 @@ describe("Health Routes", () => {
     });
 
     /**
-     * AC-3: Database error returns 503, not 500
-     */
-    it("returns 503 for database errors, not 500", async () => {
-      const error = new Error("Database is not ready");
-      error.reason = "Query timeout";
-      healthService.getReady.mockRejectedValueOnce(error);
-
-      const app = createTestApp();
-      const res = await request(app).get("/api/v1/ready");
-
-      expect(res.status).toBe(503);
-      expect(res.body.success).toBe(false);
-    });
-
-    /**
      * Edge case: whatever reason the service supplies, the body carries the same
      * fixed message outside development
      */
@@ -332,9 +341,14 @@ describe("Health Routes", () => {
     });
 
     /**
-     * Edge case: service throws error without reason property (fallback)
+     * Edge case: an error carrying no reason property still yields the fixed
+     * message here, because Vitest runs with NODE_ENV=test and the route only
+     * consults err.reason in development. The development fallback is covered
+     * separately in "Readiness failure message in development" below.
      */
-    it("handles errors without reason property gracefully", async () => {
+    it("returns the fixed message for a reason-less failure outside development", async () => {
+      // Guard: this test exercises the non-development branch, so say so
+      expect(config.isDevelopment).toBe(false);
       const error = new Error("Unexpected error");
       // Intentionally not setting error.reason
       healthService.getReady.mockRejectedValueOnce(error);
@@ -343,8 +357,12 @@ describe("Health Routes", () => {
       const res = await request(app).get("/api/v1/ready");
 
       expect(res.status).toBe(503);
-      expect(res.body.success).toBe(false);
-      expect(res.body.message).toBe("Database is not ready");
+      expect(res.body).toEqual({
+        success: false,
+        data: null,
+        message: "Database is not ready",
+        timestamp: expect.any(String),
+      });
     });
   });
 
@@ -544,6 +562,46 @@ describe("Health Routes", () => {
       expect(res.body).toHaveProperty("data", null);
       expect(res.body).toHaveProperty("message", "Database is not ready");
       expect(res.body).toHaveProperty("timestamp", expect.any(String));
+    });
+  });
+
+  describe("Readiness failure message in development", () => {
+    let warnLog;
+
+    beforeEach(() => {
+      // The route logs every readiness failure server-side; keep the test output clean
+      warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warnLog.mockRestore();
+      vi.unstubAllEnvs();
+      vi.resetModules();
+    });
+
+    /**
+     * In development the route returns the service's own reason, falling back to
+     * the fixed message when the error carries none. Vitest runs with
+     * NODE_ENV=test, so reaching that branch at all needs an app built on a fresh
+     * module graph with NODE_ENV=development, and the service stubbed, because
+     * the real service always sets a reason.
+     */
+    it("falls back to the fixed message in development when the error carries no reason", async () => {
+      const { app, service, isDevelopment } = await createAppForEnv("development");
+      // Guard: the assertion below only means anything if the development
+      // branch is the one the request takes
+      expect(isDevelopment).toBe(true);
+      service.getReady.mockRejectedValueOnce(new Error("Unexpected error"));
+
+      const res = await request(app).get("/api/v1/ready");
+
+      expect(res.status).toBe(503);
+      expect(res.body).toEqual({
+        success: false,
+        data: null,
+        message: "Database is not ready",
+        timestamp: expect.any(String),
+      });
     });
   });
 });

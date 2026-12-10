@@ -74,9 +74,11 @@ async function sendRepeatedly(app, method, path, count) {
 /**
  * Build an app on a fresh module graph, so src/server/config/index.js re-reads
  * NODE_ENV and config.isDevelopment is recomputed for this app
- * @param {string} nodeEnv - Value NODE_ENV takes while the modules load
- * @returns {Promise<{app: import('express').Express, prisma: Object}>} The app and
- *   the mocked Prisma surface that app's health service will call
+ * @param {string|undefined} nodeEnv - Value NODE_ENV takes while the modules load,
+ *   or undefined to unset the variable entirely
+ * @returns {Promise<{app: import('express').Express, prisma: Object, isDevelopment: boolean}>}
+ *   The app, the mocked Prisma surface that app's health service will call, and
+ *   the isDevelopment flag the app was built with
  */
 async function createAppForEnv(nodeEnv) {
   vi.stubEnv("NODE_ENV", nodeEnv);
@@ -88,12 +90,14 @@ async function createAppForEnv(nodeEnv) {
   const app = express();
   app.use(express.json());
   app.use(freshConfig.apiPrefix, freshRoutes);
-  return { app, prisma: freshDb.prisma };
+  return { app, prisma: freshDb.prisma, isDevelopment: freshConfig.isDevelopment };
 }
 
 describe("Health routes with the real health service", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    // Reset implementations as well as call history, so a pending
+    // mockResolvedValueOnce queue left by one test cannot leak into the next
+    vi.resetAllMocks();
   });
 
   it("serves GET /api/v1/health with live uptime and the package.json version", async () => {
@@ -130,7 +134,6 @@ describe("Health routes with the real health service", () => {
 
     expect(res.status).toBe(200);
     expect(res.body.data.uptime).toBe(0.004);
-    expect(res.body.data.uptime).toBeGreaterThan(0);
     uptime.mockRestore();
   });
 
@@ -259,6 +262,26 @@ describe("Readiness failure detail by environment", () => {
 
   it("returns the Prisma reason in the 503 body in development", async () => {
     const { app, prisma } = await createAppForEnv("development");
+    prisma.$queryRaw.mockRejectedValue(new Error(PRISMA_FAILURE));
+
+    const res = await request(app).get("/api/v1/ready");
+
+    expect(res.status).toBe(503);
+    expect(res.body.message).toBe(PRISMA_FAILURE);
+  });
+
+  /**
+   * The third environment state, documented in README.md under GET /ready: an
+   * unset NODE_ENV counts as development, because src/server/config/index.js
+   * defaults its NODE_ENV read to "development". This pins that default, since
+   * it decides whether an operator who never sets NODE_ENV ships the Prisma host
+   * and port in an unauthenticated 503 body.
+   */
+  it("returns the Prisma reason in the 503 body when NODE_ENV is unset", async () => {
+    const { app, prisma, isDevelopment } = await createAppForEnv(undefined);
+    // Guard: the variable really is absent, not set to an empty string
+    expect(process.env.NODE_ENV).toBeUndefined();
+    expect(isDevelopment).toBe(true);
     prisma.$queryRaw.mockRejectedValue(new Error(PRISMA_FAILURE));
 
     const res = await request(app).get("/api/v1/ready");
