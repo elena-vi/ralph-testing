@@ -4,9 +4,14 @@
  *
  * Tests for the health service that provides uptime and database readiness checks.
  * Covers happy path, edge cases, and error scenarios.
+ *
+ * Prisma is mocked, so these tests need no PostgreSQL instance.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
 
 // Mock the database service
 vi.mock("../services/database.js", () => ({
@@ -19,13 +24,27 @@ vi.mock("../services/database.js", () => ({
 
 import db from "../services/database.js";
 import healthService from "../services/health.service.js";
-import config from "../config/index.js";
 
-const expectedVersion = config.version;
+const packageJsonPath = join(dirname(fileURLToPath(import.meta.url)), "../../..", "package.json");
+const packageVersion = JSON.parse(readFileSync(packageJsonPath, "utf8")).version;
+
+/**
+ * Pin process.uptime() so uptime assertions are deterministic
+ * @param {...number} values - Seconds to return from successive calls
+ * @returns {void}
+ */
+const stubUptime = (...values) => {
+  const spy = vi.spyOn(process, "uptime");
+  values.forEach((value) => spy.mockReturnValueOnce(value));
+};
 
 describe("Health Service", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
   });
 
   describe("getHealth()", () => {
@@ -33,57 +52,90 @@ describe("Health Service", () => {
      * AC-1: getHealth() returns status, uptime in seconds, and version from package.json
      */
     it("returns health status with uptime and version", async () => {
+      stubUptime(42.5);
+
       const health = await healthService.getHealth();
 
-      expect(health).toHaveProperty("status", "ok");
-      expect(health).toHaveProperty("uptime");
-      expect(health).toHaveProperty("version");
-      expect(typeof health.uptime).toBe("number");
-      expect(typeof health.version).toBe("string");
+      expect(health).toEqual({
+        status: "ok",
+        uptime: 42.5,
+        version: packageVersion,
+      });
+    });
+
+    /**
+     * AC-1: the reported version is the one recorded in package.json
+     */
+    it("reports the version recorded in package.json", async () => {
+      const health = await healthService.getHealth();
+
+      expect(health.version).toBe(packageVersion);
       expect(health.version).toMatch(/^\d+\.\d+\.\d+/); // semantic versioning
     });
 
     /**
-     * Edge case: uptime < 1 second should be a small positive number, not zero
+     * AC-1: uptime is measured in seconds since the process started
      */
-    it("reports small positive uptime when server started recently", async () => {
+    it("reports uptime in seconds, not milliseconds", async () => {
+      stubUptime(90);
+
       const health = await healthService.getHealth();
 
+      expect(health.uptime).toBe(90);
+    });
+
+    /**
+     * Edge case 1: uptime under one second stays a small positive number
+     */
+    it("reports a small positive uptime when the server has just started", async () => {
+      stubUptime(0.004);
+
+      const health = await healthService.getHealth();
+
+      expect(health.uptime).toBe(0.004);
       expect(health.uptime).toBeGreaterThan(0);
-      expect(health.uptime).toBeLessThan(10); // reasonable bound for test start
     });
 
     /**
-     * Edge case: uptime over long durations
-     * Simulate by advancing time in subsequent calls
+     * Edge case 2: a long-running process reports days or weeks of uptime
      */
-    it("correctly tracks uptime over extended durations", async () => {
-      const health1 = await healthService.getHealth();
-      const uptime1 = health1.uptime;
+    it("reports uptime spanning weeks for a long-running server", async () => {
+      const fourteenDays = 14 * 24 * 60 * 60 + 0.42;
+      stubUptime(fourteenDays);
 
-      // Simulate advancing time
-      await new Promise((resolve) => setTimeout(resolve, 100));
-
-      const health2 = await healthService.getHealth();
-      const uptime2 = health2.uptime;
-
-      expect(uptime2).toBeGreaterThan(uptime1);
-    });
-
-    /**
-     * Verify version field matches expected format
-     */
-    it("includes version from package.json", async () => {
       const health = await healthService.getHealth();
 
-      // Version should match the actual version from package.json
-      expect(health.version).toBe(expectedVersion);
+      expect(health.uptime).toBe(fourteenDays);
+    });
+
+    /**
+     * Edge case 2: uptime grows between calls as the process keeps running
+     */
+    it("reports increasing uptime across successive calls", async () => {
+      stubUptime(1.25, 61.75);
+
+      const first = await healthService.getHealth();
+      const second = await healthService.getHealth();
+
+      expect(second.uptime).toBeGreaterThan(first.uptime);
+    });
+
+    /**
+     * getHealth() does not depend on the database
+     */
+    it("reports ok without querying the database", async () => {
+      db.prisma.$queryRaw.mockRejectedValue(new Error("Connection lost"));
+
+      const health = await healthService.getHealth();
+
+      expect(health.status).toBe("ok");
+      expect(db.prisma.$queryRaw).not.toHaveBeenCalled();
     });
   });
 
   describe("getReady()", () => {
     /**
-     * AC-2: getReady() returns { status: 'ok' } when database query succeeds
+     * AC-2: getReady() returns { status: 'ok' } when the database query succeeds
      */
     it("returns ready status when database is healthy", async () => {
       db.prisma.$queryRaw.mockResolvedValueOnce([{ now: new Date() }]);
@@ -95,103 +147,85 @@ describe("Health Service", () => {
     });
 
     /**
-     * AC-3: getReady() throws with reason property when database query fails
+     * AC-3 and edge case 3: an unreachable database throws an Error carrying a reason
      */
-    it("throws error with reason property when database is unavailable", async () => {
-      const dbError = new Error("Connection timeout");
-      db.prisma.$queryRaw.mockRejectedValueOnce(dbError);
+    it("throws an Error with a human-readable reason when the database is unreachable", async () => {
+      db.prisma.$queryRaw.mockRejectedValueOnce(new Error("connect ECONNREFUSED 127.0.0.1:5432"));
 
-      try {
-        await healthService.getReady();
-        expect.fail("Should have thrown an error");
-      } catch (error) {
-        expect(error).toHaveProperty("reason");
-        expect(typeof error.reason).toBe("string");
-        expect(error.reason.length).toBeGreaterThan(0);
-      }
+      await expect(healthService.getReady()).rejects.toMatchObject({
+        message: "Database is not ready",
+        reason: "connect ECONNREFUSED 127.0.0.1:5432",
+      });
     });
 
     /**
-     * Edge case: database timeout
-     * Should throw with reason property
+     * AC-3: the thrown value is a real Error, so callers can treat it as one
      */
-    it("throws error with reason when database times out", async () => {
-      const timeoutError = new Error("Query timeout");
-      db.prisma.$queryRaw.mockRejectedValueOnce(timeoutError);
+    it("throws an instance of Error", async () => {
+      db.prisma.$queryRaw.mockRejectedValueOnce(new Error("Database is down"));
 
-      try {
-        await healthService.getReady();
-        expect.fail("Should have thrown an error");
-      } catch (error) {
-        expect(error).toHaveProperty("reason");
-        expect(error.reason).toContain("Query timeout");
-      }
+      await expect(healthService.getReady()).rejects.toBeInstanceOf(Error);
     });
 
     /**
-     * Edge case: various database errors
+     * Edge case 4: a connection timeout also sets reason
      */
-    it("throws error with descriptive reason for different database failures", async () => {
-      const failures = [
-        new Error("ECONNREFUSED"),
-        new Error("ENOTFOUND"),
-        new Error("Permission denied"),
-      ];
+    it("throws with the timeout message as the reason when the connection times out", async () => {
+      db.prisma.$queryRaw.mockRejectedValueOnce(
+        new Error("Timed out fetching a new connection from the connection pool")
+      );
 
-      for (const failure of failures) {
-        vi.clearAllMocks();
-        db.prisma.$queryRaw.mockRejectedValueOnce(failure);
-
-        try {
-          await healthService.getReady();
-          expect.fail("Should have thrown an error");
-        } catch (error) {
-          expect(error).toHaveProperty("reason");
-          expect(typeof error.reason).toBe("string");
-        }
-      }
+      await expect(healthService.getReady()).rejects.toMatchObject({
+        reason: "Timed out fetching a new connection from the connection pool",
+      });
     });
 
     /**
-     * Verify that successful queries actually call the database
+     * Edge cases 3 and 4: reason is populated for every kind of database failure
      */
-    it("executes database query to check readiness", async () => {
+    it.each([
+      ["refused connection", "ECONNREFUSED"],
+      ["unknown host", "getaddrinfo ENOTFOUND db.internal"],
+      ["rejected credentials", "Permission denied for database crm"],
+    ])("sets a reason when the database fails with %s", async (_label, message) => {
+      db.prisma.$queryRaw.mockRejectedValueOnce(new Error(message));
+
+      await expect(healthService.getReady()).rejects.toMatchObject({
+        reason: message,
+      });
+    });
+
+    /**
+     * Edge case 3: a failure with no message still yields a readable reason
+     */
+    it("falls back to a generic reason when the failure carries no message", async () => {
+      db.prisma.$queryRaw.mockRejectedValueOnce(new Error(""));
+
+      await expect(healthService.getReady()).rejects.toMatchObject({
+        reason: "Unknown database error",
+      });
+    });
+
+    /**
+     * Edge case 3: a non-Error rejection is still reported with a reason
+     */
+    it("sets a generic reason when the rejection is not an Error", async () => {
+      db.prisma.$queryRaw.mockRejectedValueOnce({ code: "P1001" });
+
+      await expect(healthService.getReady()).rejects.toMatchObject({
+        reason: "Unknown database error",
+      });
+    });
+
+    /**
+     * The readiness check actually queries the database
+     */
+    it("executes a database query to check readiness", async () => {
       db.prisma.$queryRaw.mockResolvedValueOnce([]);
 
       await healthService.getReady();
 
       expect(db.prisma.$queryRaw).toHaveBeenCalledTimes(1);
-      // Verify the query was made by checking the mock call
-      const call = db.prisma.$queryRaw.mock.calls[0];
-      expect(call).toBeDefined();
-    });
-  });
-
-  describe("Integration scenarios", () => {
-    /**
-     * Simulate healthy system
-     */
-    it("reports both healthy and ready when system is operational", async () => {
-      db.prisma.$queryRaw.mockResolvedValueOnce([{ now: new Date() }]);
-
-      const health = await healthService.getHealth();
-      const ready = await healthService.getReady();
-
-      expect(health.status).toBe("ok");
-      expect(ready.status).toBe("ok");
-    });
-
-    /**
-     * Database fails after health check succeeds
-     */
-    it("health remains ok even when database becomes unavailable", async () => {
-      const health = await healthService.getHealth();
-
-      db.prisma.$queryRaw.mockRejectedValueOnce(new Error("Connection lost"));
-
-      expect(health.status).toBe("ok");
-
-      await expect(healthService.getReady()).rejects.toThrow();
     });
   });
 });
