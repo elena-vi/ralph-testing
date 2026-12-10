@@ -36,7 +36,7 @@ git diff main...HEAD
 
 **Migrations.** If the issue added one, confirm it was generated rather than hand-written, that it follows the current state of `prisma/migrations/`, and that any new column is nullable or carries an explicit default.
 
-**Documentation.** Confirm the change is reflected wherever it needs to be, including `README.md` for a new API endpoint and `AGENTS.md` or `.claude/CLAUDE.md` where a convention changed.
+**Documentation.** Confirm the change is reflected wherever it needs to be, including `README.md` for a new API endpoint, and both `AGENTS.md` and `.claude/CLAUDE.md` where a convention changed, since the two are kept in step.
 
 **Plan adherence.** Confirm the implementation matches the file change table and design constraints in the plan. A deviation may well be an improvement, but it must be called out and justified rather than passing silently.
 
@@ -68,7 +68,7 @@ gh pr checks <number>
 - **Duplication across issues**, two agents having each written their own version of the same helper
 - **Conflicting patterns**, one issue establishing an approach and a later one quietly departing from it
 - **Regressions visible only at PR scope**, where issue N undid or bypassed something issue N-1 established
-- **CI state**, confirming the `gates` job in `.github/workflows/ci.yml` is green. A red CI job is a finding regardless of how the code reads
+- **CI state**, confirming the `gates` job in `.github/workflows/ci.yml`, which `gh pr checks` lists as `Quality gates`, is green. A red CI job is a finding regardless of how the code reads
 - **PR body**, confirming it follows `.github/pull_request_template.md` and carries one `Closes #N` line for the parent tracking issue and one for every sub-issue. A body naming only sub-issues leaves the parent stuck open, which is a finding
 
 ### Verdict

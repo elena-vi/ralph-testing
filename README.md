@@ -15,6 +15,8 @@
 
 A production-ready full-stack template with working examples. Unlike most starter templates that provide empty files, this one includes actual CRUD operations, database relationships, and form handling patterns.
 
+This particular repository is used to test the Kiro stack, so it runs as a live demo application rather than as a starting point for a new project.
+
 **Version 2.0** | [Changelog](CHANGELOG.md)
 
 > [!TIP]

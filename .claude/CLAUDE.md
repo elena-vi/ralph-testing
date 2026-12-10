@@ -4,7 +4,7 @@
 
 A full-stack CRM demo application built on the `simple-vite-react-express` template. It manages contacts, tasks and projects, with a React client talking to an Express API backed by PostgreSQL through Prisma.
 
-This repository is driven by the slack-ralph loop. Anything project-specific lives in this file rather than in slack-ralph itself.
+This repository is driven by the slack-ralph loop. Anything project-specific lives in this file rather than in slack-ralph itself. A Kiro run reads `AGENTS.md` instead, so the two files are kept in step and changed in the same pull request.
 
 ## Stack
 
@@ -152,7 +152,7 @@ The Ralph Wiggum loop is the iterative development workflow used to implement fe
 
 ### Post-loop
 
-Once every issue is complete and the PR is open, wait for the GitHub Actions `gates` job defined in `.github/workflows/ci.yml` to report. If CI fails, the failure goes back to the implementing agent, who fixes it, re-runs the gates locally and commits. There is no separate DevOps sign-off in this repository, because it has no infrastructure and a single CI job.
+Once every issue is complete and the PR is open, wait for CI with `gh pr checks <number> --watch`, which returns once every check has finished, rather than a polling loop of your own. The one check is the `gates` job in `.github/workflows/ci.yml`, which `gh pr checks` reports by its display name, `Quality gates`. Its exit status is the answer, zero when every check passed and non-zero when one failed or when no checks are reported yet, so do not match check names in its output. If it says no checks are reported yet, wait 30 seconds and run it again, at most ten times. If CI has still not started after that, stop and report that it never started, since a merge conflict with `main` or a workflow GitHub did not trigger are the likely causes. If CI fails, the failure goes back to the implementing agent, who fixes it, re-runs the gates locally and commits. There is no separate DevOps sign-off in this repository, because it has no infrastructure and a single CI job.
 
 ### Post-PR review, invoking the `tech-lead` agent
 
