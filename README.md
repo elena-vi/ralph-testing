@@ -264,6 +264,79 @@ PUT    /project/:id      Update project
 DELETE /project/:id      Delete project
 ```
 
+### Health & Readiness
+
+The health and readiness endpoints are designed for load balancers and orchestration systems (Kubernetes, Docker Swarm, etc.) to monitor server availability and database connectivity. Both endpoints bypass the global rate limiter, 100 requests per 15 minutes per IP as configured in `src/server/config/index.js`, so monitoring systems can poll frequently without being throttled. The bypass is the `skip` predicate on the rate limiter in `src/server/middleware/security.js`, which exempts `GET` and `HEAD` requests to exactly these two paths, built from the `apiPrefix` in `src/server/config/index.js` so it follows the router's mount point. `HEAD` is exempt because Express answers it on these `GET` routes, so a `HEAD`-based health check (for example HAProxy's `option httpchk HEAD`) is never throttled either. Any other method against those paths is still rate limited.
+
+```
+GET    /health          Server health status with uptime and version
+GET    /ready           Server readiness status (database connectivity)
+HEAD   /health, /ready  The same two routes, headers only, also exempt from the limiter
+```
+
+#### GET /health
+
+Returns the current health status including server uptime and application version.
+
+**Success Response (200):**
+```json
+{
+  "success": true,
+  "data": {
+    "status": "ok",
+    "uptime": 1234.56,
+    "version": "2.1.0"
+  },
+  "message": "Success",
+  "timestamp": "2026-01-18T12:00:00.000Z"
+}
+```
+
+`uptime` is seconds since the process started, reported unrounded, so a server that has just come up reports a fraction of a second rather than zero. `version` is read from `package.json` at startup by `src/server/config/index.js`.
+
+This endpoint never touches the database, so it still answers 200 while PostgreSQL is unreachable. Use `/ready` to gate traffic on database connectivity. If the health check itself fails, the endpoint answers 500 with the fixed message `"Failed to retrieve health status"`.
+
+**Use Cases:**
+- Monitoring systems polling server health
+- Load balancers determining if instance is alive
+- Dashboards displaying uptime metrics
+
+**Breaking Change Note:** Previously, the `/health` endpoint returned plain text `"Ok"`. It now returns structured JSON with the proper response envelope containing `status`, `uptime` (in seconds), and `version` fields.
+
+#### GET /ready
+
+Returns the server readiness status by checking database connectivity. Returns 200 if ready, 503 if database is unavailable. The check is a `SELECT 1` issued through Prisma by `src/server/services/health.service.js`, so it reflects whether the database is actually answering rather than whether a connection string is configured.
+
+**Success Response (200):**
+```json
+{
+  "success": true,
+  "data": {
+    "status": "ok"
+  },
+  "message": "Success",
+  "timestamp": "2026-01-18T12:00:00.000Z"
+}
+```
+
+**Error Response (503):**
+```json
+{
+  "success": false,
+  "data": null,
+  "message": "Database is not ready",
+  "timestamp": "2026-01-18T12:00:00.000Z"
+}
+```
+
+The 503 `message` is deliberately fixed, because the underlying driver error can carry the database host, port, name and username, and this endpoint is unauthenticated and exempt from rate limiting. The underlying reason is logged server-side as a warning, and it is returned in the body only when `NODE_ENV` is `development` or unset, which `src/server/config/index.js` treats as development.
+
+**Use Cases:**
+- Kubernetes liveness/readiness probes
+- Load balancer health checks before routing traffic
+- Graceful shutdown sequences waiting for in-flight requests to complete
+- Rolling deployments checking readiness before serving traffic
+
 ### Response Format
 
 ```json
