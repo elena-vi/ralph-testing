@@ -41,8 +41,8 @@ const expectedVersion = config.version;
 function createTestApp() {
   const app = express();
   app.use(express.json());
-  // Mount health routes directly without rate limiting
-  app.use("/api/v1", healthRoutes);
+  // Mount health routes directly without rate limiting, at the configured prefix
+  app.use(config.apiPrefix, healthRoutes);
   return app;
 }
 
@@ -56,8 +56,9 @@ function createTestAppWithSecurity() {
   // Apply security middleware (includes rate limiting with skip logic)
   app.use(securityMiddleware);
   app.use(express.json());
-  // Mount the real routes registry with security middleware
-  app.use("/api/v1", routesV1);
+  // Mount the real routes registry at the configured prefix, the same mount
+  // point the rate limiter's exempt paths are derived from
+  app.use(config.apiPrefix, routesV1);
   return app;
 }
 
@@ -148,6 +149,8 @@ describe("Health Routes", () => {
      * Edge case: service throws error
      */
     it("returns 500 when health service throws", async () => {
+      // The route logs the failure server-side; keep the test output clean
+      const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
       healthService.getHealth.mockRejectedValueOnce(new Error("Service error"));
 
       const app = createTestApp();
@@ -155,6 +158,8 @@ describe("Health Routes", () => {
 
       expect(res.status).toBe(500);
       expect(res.body.success).toBe(false);
+      expect(errorLog).toHaveBeenCalled();
+      errorLog.mockRestore();
     });
   });
 
@@ -263,7 +268,8 @@ describe("Health Routes", () => {
 
         expect(res.status).toBe(503);
         expect(res.body.message).toBe("Database is not ready");
-        expect(res.body.message).not.toContain(scenario.reason);
+        // No part of the envelope, not just the message, carries the raw reason
+        expect(JSON.stringify(res.body)).not.toContain(scenario.reason);
       }
     });
 
@@ -488,6 +494,17 @@ describe("Health Routes", () => {
   });
 
   describe("Response format compliance", () => {
+    let warnLog;
+
+    beforeEach(() => {
+      // The ready error case below logs server-side; keep the test output clean
+      warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warnLog.mockRestore();
+    });
+
     /**
      * Verify response envelope matches the contract
      */

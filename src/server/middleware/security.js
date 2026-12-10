@@ -25,11 +25,13 @@ const RATE_LIMIT_EXEMPT_PATHS = ["health", "ready"].map((endpoint) =>
 );
 
 /**
- * The only method the exempt endpoints answer, so the bypass is no wider than a
- * health checker needs and other methods against those paths stay throttled
- * @constant {string}
+ * Methods the exempt endpoints answer, so the bypass is no wider than a health
+ * checker needs and other methods against those paths stay throttled.
+ * Express answers HEAD on a route registered with router.get, and a HEAD request
+ * has no body to parse, so HEAD-based checkers are exempt alongside GET.
+ * @constant {Array<string>}
  */
-const RATE_LIMIT_EXEMPT_METHOD = "GET";
+const RATE_LIMIT_EXEMPT_METHODS = ["GET", "HEAD"];
 
 /**
  * Decide whether a request bypasses the rate limiter
@@ -40,7 +42,7 @@ const RATE_LIMIT_EXEMPT_METHOD = "GET";
  */
 function isExemptFromRateLimit(req) {
   return (
-    req.method === RATE_LIMIT_EXEMPT_METHOD &&
+    RATE_LIMIT_EXEMPT_METHODS.includes(req.method) &&
     RATE_LIMIT_EXEMPT_PATHS.includes(normalizePath(req.path))
   );
 }
@@ -55,8 +57,8 @@ export const securityMiddleware = [
   helmet(),
 
   // Rate limiting to prevent abuse
-  // GET requests to the health and ready endpoints are skipped to allow
-  // continuous monitoring; every other method against them is still limited
+  // GET and HEAD requests to the health and ready endpoints are skipped to
+  // allow continuous monitoring; every other method against them is still limited
   rateLimit({
     windowMs: config.security.rateLimitWindowMs,
     max: config.security.rateLimitMax,

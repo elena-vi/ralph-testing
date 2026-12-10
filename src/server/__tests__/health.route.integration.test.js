@@ -173,7 +173,14 @@ describe("Health routes with the real health service", () => {
     expect(statuses.every((status) => status === 200)).toBe(true);
   });
 
-  it("still rate limits a non-GET flood against the exempt health path", async () => {
+  it("keeps answering HEAD /api/v1/health with 200 and never 429 under 105 rapid requests", async () => {
+    const statuses = await sendRepeatedly(createApp(), "head", "/api/v1/health", 105);
+
+    expect(statuses).not.toContain(429);
+    expect(statuses.every((status) => status === 200)).toBe(true);
+  });
+
+  it("still rate limits a flood that is neither GET nor HEAD against the exempt health path", async () => {
     const statuses = await sendRepeatedly(createApp(), "post", "/api/v1/health", 105);
 
     expect(statuses).toContain(429);
