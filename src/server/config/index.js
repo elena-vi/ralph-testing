@@ -72,6 +72,13 @@ const config = {
   version: appVersion,
 
   /**
+   * Path prefix the versioned API router is mounted at
+   * Single source of truth, so middleware that has to recognise API paths
+   * (such as the rate limiter's health check bypass) stays in step with the mount
+   */
+  apiPrefix: "/api/v1",
+
+  /**
    * Server port
    * Default: 8080
    */

@@ -52,8 +52,8 @@ app.use(errors());
 // API Routes
 // ============================================================================
 
-// Mount all API routes under /api/v1
-app.use("/api/v1/", routes);
+// Mount all API routes under the configured API prefix
+app.use(config.apiPrefix, routes);
 
 // ============================================================================
 // Frontend Routes (SPA Support)

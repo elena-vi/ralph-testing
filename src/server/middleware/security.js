@@ -3,13 +3,6 @@ import rateLimit from "express-rate-limit";
 import config from "../config/index.js";
 
 /**
- * Health and readiness paths that should bypass rate limiting
- * Only the exact health and ready endpoints are exempt
- * @constant {Array<string>}
- */
-const HEALTH_AND_READINESS_PATHS = ["/api/v1/health", "/api/v1/ready"];
-
-/**
  * Normalize a request path for comparison
  * Removes trailing slashes and converts to lowercase to account for
  * Express's default case-insensitive and non-strict routing modes
@@ -21,11 +14,15 @@ function normalizePath(path) {
 }
 
 /**
- * Pre-normalized health and readiness paths, computed once at module load
- * so the rate limiter's skip predicate does no redundant work per request
+ * Normalized paths that bypass rate limiting, so a health checker polling
+ * continuously is never rejected. Derived from the configured API prefix rather
+ * than written out, so the bypass follows the mount point in src/server/index.js.
+ * Only the exact health and ready endpoints are exempt.
  * @constant {Array<string>}
  */
-const NORMALIZED_HEALTH_AND_READINESS_PATHS = HEALTH_AND_READINESS_PATHS.map(normalizePath);
+const RATE_LIMIT_EXEMPT_PATHS = ["health", "ready"].map((endpoint) =>
+  normalizePath(`${config.apiPrefix}/${endpoint}`)
+);
 
 /**
  * Array of security middleware functions
@@ -45,7 +42,7 @@ export const securityMiddleware = [
     skip: (req) =>
       // Normalize the path to handle case-insensitive and trailing slash variations,
       // matching Express's default non-strict, case-insensitive routing
-      NORMALIZED_HEALTH_AND_READINESS_PATHS.includes(normalizePath(req.path)),
+      RATE_LIMIT_EXEMPT_PATHS.includes(normalizePath(req.path)),
   }),
 ];
 

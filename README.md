@@ -266,7 +266,7 @@ DELETE /project/:id      Delete project
 
 ### Health & Readiness
 
-The health and readiness endpoints are designed for load balancers and orchestration systems (Kubernetes, Docker Swarm, etc.) to monitor server availability and database connectivity. Both endpoints bypass the global rate limiter to ensure monitoring systems can poll frequently without being throttled.
+The health and readiness endpoints are designed for load balancers and orchestration systems (Kubernetes, Docker Swarm, etc.) to monitor server availability and database connectivity. Both endpoints bypass the global rate limiter to ensure monitoring systems can poll frequently without being throttled. The bypass is the `skip` predicate on the rate limiter in `src/server/middleware/security.js`, which exempts exactly these two paths, built from the `apiPrefix` in `src/server/config/index.js` so it follows the router's mount point.
 
 ```
 GET    /health          Server health status with uptime and version
