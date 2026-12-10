@@ -10,6 +10,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
+import { readFileSync } from "fs";
+import { fileURLToPath } from "url";
+import { dirname, join } from "path";
 
 // Mock the database to prevent Prisma client initialization
 vi.mock("../services/database.js", () => ({
@@ -32,7 +35,11 @@ import routesV1 from "../routes/v1/index.js";
 import { securityMiddleware } from "../middleware/security.js";
 import config from "../config/index.js";
 
-const expectedVersion = config.version;
+// Read from package.json rather than config.version, so the version assertions
+// compare the response against the recorded version instead of against the same
+// config value the server built the response from
+const packageJsonPath = join(dirname(fileURLToPath(import.meta.url)), "../../..", "package.json");
+const expectedVersion = JSON.parse(readFileSync(packageJsonPath, "utf8")).version;
 
 /**
  * Create an Express app with the health routes for testing
@@ -62,9 +69,28 @@ function createTestAppWithSecurity() {
   return app;
 }
 
+/**
+ * Send the same request repeatedly and collect the status codes
+ * @param {import('express').Express} app - The application under test
+ * @param {string} method - Lowercase HTTP method to send, for example "get" or "post"
+ * @param {string} path - Request path
+ * @param {number} count - Number of requests to send
+ * @returns {Promise<Array<number>>} The status code of every response, in order
+ */
+async function sendRepeatedly(app, method, path, count) {
+  const statuses = [];
+  for (let i = 0; i < count; i++) {
+    const res = await request(app)[method](path);
+    statuses.push(res.status);
+  }
+  return statuses;
+}
+
 describe("Health Routes", () => {
   beforeEach(() => {
-    vi.clearAllMocks();
+    // Reset implementations as well as call history, so a persistent
+    // mockResolvedValue set by one test cannot leak into the next
+    vi.resetAllMocks();
   });
 
   describe("GET /api/v1/health", () => {
@@ -110,12 +136,13 @@ describe("Health Routes", () => {
     });
 
     /**
-     * Edge case: uptime close to zero when server just started
+     * Issue 2 edge case 3: uptime close to zero just after the server starts is
+     * served as a small positive number, not rounded to zero or stringified
      */
-    it("handles small uptime values (server started recently)", async () => {
+    it("serves a sub-second uptime unrounded", async () => {
       const mockHealth = {
         status: "ok",
-        uptime: 0.05,
+        uptime: 0.004,
         version: expectedVersion,
       };
       healthService.getHealth.mockResolvedValueOnce(mockHealth);
@@ -124,13 +151,16 @@ describe("Health Routes", () => {
       const res = await request(app).get("/api/v1/health");
 
       expect(res.status).toBe(200);
-      expect(res.body.data.uptime).toBe(0.05);
+      expect(res.body.data).toEqual(mockHealth);
+      expect(typeof res.body.data.uptime).toBe("number");
+      expect(res.body.data.uptime).toBeGreaterThan(0);
     });
 
     /**
-     * Edge case: large uptime value (server running for extended duration)
+     * Issue 1 edge case 2 at the route layer: a long-running server's uptime is
+     * served in full, with no clamping of large values
      */
-    it("handles large uptime values (server running long)", async () => {
+    it("serves a multi-week uptime without clamping it", async () => {
       const mockHealth = {
         status: "ok",
         uptime: 86400 * 30, // 30 days in seconds
@@ -142,7 +172,28 @@ describe("Health Routes", () => {
       const res = await request(app).get("/api/v1/health");
 
       expect(res.status).toBe(200);
-      expect(res.body.data.uptime).toBe(86400 * 30);
+      expect(res.body.data).toEqual(mockHealth);
+    });
+
+    /**
+     * Issue 3 edge case 4: uptime increases over time, measured at two points.
+     * The route must read the service on every request rather than answering a
+     * second request from a cached first response.
+     */
+    it("serves a fresh uptime on each request rather than repeating the first", async () => {
+      const first = { status: "ok", uptime: 1.25, version: expectedVersion };
+      const second = { status: "ok", uptime: 61.75, version: expectedVersion };
+      healthService.getHealth.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+
+      const app = createTestApp();
+      const firstRes = await request(app).get("/api/v1/health");
+      const secondRes = await request(app).get("/api/v1/health");
+
+      expect(firstRes.status).toBe(200);
+      expect(secondRes.status).toBe(200);
+      expect(firstRes.body.data.uptime).toBe(1.25);
+      expect(secondRes.body.data.uptime).toBe(61.75);
+      expect(secondRes.body.data.uptime).toBeGreaterThan(firstRes.body.data.uptime);
     });
 
     /**
@@ -157,7 +208,14 @@ describe("Health Routes", () => {
       const res = await request(app).get("/api/v1/health");
 
       expect(res.status).toBe(500);
-      expect(res.body.success).toBe(false);
+      expect(res.body).toEqual({
+        success: false,
+        data: null,
+        message: "Failed to retrieve health status",
+        timestamp: expect.any(String),
+      });
+      // The thrown detail is logged rather than returned
+      expect(JSON.stringify(res.body)).not.toContain("Service error");
       expect(errorLog).toHaveBeenCalled();
       errorLog.mockRestore();
     });
@@ -292,101 +350,74 @@ describe("Health Routes", () => {
 
   describe("Rate limiting integration - AC-4", () => {
     /**
-     * AC-4: Health endpoint truly bypasses rate limiting with security middleware
-     * Sends 100+ rapid requests and verifies no 429 responses
+     * AC-4 and Issue 2 edge case 1: the health endpoint answers 120 requests in
+     * quick succession, well past the limit of 100 per window, without a 429
      */
-    it("health endpoint handles 100+ rapid requests with security middleware - all return 200", async () => {
+    it("answers 120 rapid health requests with 200 and never 429", async () => {
       const mockHealth = {
         status: "ok",
         uptime: 5.0,
         version: expectedVersion,
       };
-
-      const app = createTestAppWithSecurity();
-
-      // Make 120 rapid requests to health endpoint
-      const numRequests = 120;
-      for (let i = 0; i < numRequests; i++) {
-        healthService.getHealth.mockResolvedValueOnce(mockHealth);
-      }
-
-      const responses = [];
-      for (let i = 0; i < numRequests; i++) {
-        const res = await request(app).get("/api/v1/health");
-        responses.push(res.status);
-      }
-
-      // All responses should be 200, none should be 429 (too many requests)
-      const statusCodes = responses.filter((status) => status === 200);
-      expect(statusCodes).toHaveLength(numRequests);
-      expect(responses).not.toContain(429);
-    });
-
-    /**
-     * AC-4: Ready endpoint truly bypasses rate limiting with security middleware
-     * Sends 100+ rapid requests and verifies no 429 responses
-     */
-    it("ready endpoint handles 100+ rapid requests with security middleware - all return 200", async () => {
-      const mockReady = { status: "ok" };
-
-      const app = createTestAppWithSecurity();
-
-      // Make 120 rapid requests to ready endpoint
-      const numRequests = 120;
-      for (let i = 0; i < numRequests; i++) {
-        healthService.getReady.mockResolvedValueOnce(mockReady);
-      }
-
-      const responses = [];
-      for (let i = 0; i < numRequests; i++) {
-        const res = await request(app).get("/api/v1/ready");
-        responses.push(res.status);
-      }
-
-      // All responses should be 200, none should be 429 (too many requests)
-      const statusCodes = responses.filter((status) => status === 200);
-      expect(statusCodes).toHaveLength(numRequests);
-      expect(responses).not.toContain(429);
-    });
-
-    /**
-     * AC-4: Verify the rate limiter skip function correctly identifies health endpoints
-     * Tests that paths starting with /api/v1/health and /api/v1/ready are skipped
-     */
-    it("rate limiter skip function correctly identifies health endpoints", async () => {
-      const mockHealth = {
-        status: "ok",
-        uptime: 1.0,
-        version: expectedVersion,
-      };
-      const mockReady = { status: "ok" };
-
-      const app = createTestAppWithSecurity();
-
-      // Test that /api/v1/health endpoint is bypassed (skipped from rate limiting)
       healthService.getHealth.mockResolvedValue(mockHealth);
-      const healthRes = await request(app).get("/api/v1/health");
-      expect(healthRes.status).toBe(200);
 
-      // Test that /api/v1/ready endpoint is bypassed (skipped from rate limiting)
-      healthService.getReady.mockResolvedValue(mockReady);
-      const readyRes = await request(app).get("/api/v1/ready");
-      expect(readyRes.status).toBe(200);
+      const statuses = await sendRepeatedly(
+        createTestAppWithSecurity(),
+        "get",
+        "/api/v1/health",
+        120
+      );
 
-      // Verify the skip function includes both /api/v1/health and /api/v1/ready paths
-      // by checking they don't get rate limited even with multiple requests
-      const paths = ["/api/v1/health", "/api/v1/ready"];
-      for (const path of paths) {
-        healthService.getHealth.mockResolvedValue(mockHealth);
-        healthService.getReady.mockResolvedValue(mockReady);
+      expect(statuses).toHaveLength(120);
+      expect(statuses.every((status) => status === 200)).toBe(true);
+    });
 
-        // Send 10 rapid requests to verify no 429
-        for (let i = 0; i < 10; i++) {
-          const res = await request(app).get(path);
-          expect(res.status).toBe(200);
-          expect(res.status).not.toBe(429);
-        }
-      }
+    /**
+     * AC-4 and Issue 2 edge case 1: the same for the ready endpoint
+     */
+    it("answers 120 rapid ready requests with 200 and never 429", async () => {
+      healthService.getReady.mockResolvedValue({ status: "ok" });
+
+      const statuses = await sendRepeatedly(
+        createTestAppWithSecurity(),
+        "get",
+        "/api/v1/ready",
+        120
+      );
+
+      expect(statuses).toHaveLength(120);
+      expect(statuses.every((status) => status === 200)).toBe(true);
+    });
+
+    /**
+     * AC-4: the exemption is not merely "these requests do not count". Once other
+     * traffic from the same IP has already used up the window's budget, a health
+     * checker must still get an answer, which is the point of the bypass.
+     */
+    it("answers health and ready once other traffic has exhausted the rate limit", async () => {
+      healthService.getHealth.mockResolvedValue({
+        status: "ok",
+        uptime: 5.0,
+        version: expectedVersion,
+      });
+      healthService.getReady.mockResolvedValue({ status: "ok" });
+      const app = createTestAppWithSecurity();
+
+      // POST is not an exempt method, so this flood consumes the window's budget
+      const floodStatuses = await sendRepeatedly(app, "post", "/api/v1/health", 105);
+      expect(floodStatuses).toContain(429);
+
+      const health = await request(app).get("/api/v1/health");
+      const ready = await request(app).get("/api/v1/ready");
+
+      expect(health.status).toBe(200);
+      expect(health.body.data).toEqual({
+        status: "ok",
+        uptime: 5.0,
+        version: expectedVersion,
+      });
+      expect(ready.status).toBe(200);
+      expect(ready.body.data).toEqual({ status: "ok" });
     });
 
     /**
@@ -394,102 +425,75 @@ describe("Health Routes", () => {
      * This verifies exact matching and prevents overly broad skip conditions
      */
     it("near-miss paths like /api/v1/health-check are still rate limited", async () => {
-      const app = createTestAppWithSecurity();
-
-      // Make rapid requests to a near-miss path that should NOT bypass rate limiting
-      const responses = [];
-      for (let i = 0; i < 105; i++) {
-        // Note: this route doesn't exist, but the rate limiter should still trigger
-        const res = await request(app).get("/api/v1/health-check");
-        responses.push(res.status);
-      }
+      // Note: this route doesn't exist, but the rate limiter should still trigger
+      const statuses = await sendRepeatedly(
+        createTestAppWithSecurity(),
+        "get",
+        "/api/v1/health-check",
+        105
+      );
 
       // Verify that at least one 429 response occurs (rate limit hit)
-      const rateLimited = responses.filter((status) => status === 429);
-      expect(rateLimited.length).toBeGreaterThan(0);
+      expect(statuses).toContain(429);
     });
 
     /**
-     * Regression test: Trailing slashes should also bypass rate limiting
-     * This verifies path normalization handles Express's default non-strict routing
+     * Regression test: a trailing slash still reaches the route and still bypasses
+     * the limiter, which Express's default non-strict routing accepts
      */
-    it("health endpoint with trailing slash bypasses rate limiting", async () => {
-      const mockHealth = {
+    it("answers health with a trailing slash with 200 and never 429", async () => {
+      healthService.getHealth.mockResolvedValue({
         status: "ok",
         uptime: 5.0,
         version: expectedVersion,
-      };
+      });
 
-      const app = createTestAppWithSecurity();
+      const statuses = await sendRepeatedly(
+        createTestAppWithSecurity(),
+        "get",
+        "/api/v1/health/",
+        120
+      );
 
-      // Make 120 rapid requests to health endpoint with trailing slash
-      const numRequests = 120;
-      for (let i = 0; i < numRequests; i++) {
-        healthService.getHealth.mockResolvedValueOnce(mockHealth);
-      }
-
-      const responses = [];
-      for (let i = 0; i < numRequests; i++) {
-        const res = await request(app).get("/api/v1/health/");
-        responses.push(res.status);
-      }
-
-      // All responses should be 200, none should be 429 (too many requests)
-      expect(responses).not.toContain(429);
+      expect(statuses.every((status) => status === 200)).toBe(true);
     });
 
     /**
-     * Regression test: Uppercase paths should also bypass rate limiting
-     * This verifies path normalization handles Express's default case-insensitive routing
+     * Regression test: a differently cased path still reaches the route and still
+     * bypasses the limiter, which Express's default case-insensitive routing accepts
      */
-    it("health endpoint with uppercase bypasses rate limiting", async () => {
-      const mockHealth = {
+    it("answers health in mixed case with 200 and never 429", async () => {
+      healthService.getHealth.mockResolvedValue({
         status: "ok",
         uptime: 5.0,
         version: expectedVersion,
-      };
+      });
 
-      const app = createTestAppWithSecurity();
+      const statuses = await sendRepeatedly(
+        createTestAppWithSecurity(),
+        "get",
+        "/api/v1/Health",
+        120
+      );
 
-      // Make 120 rapid requests to health endpoint with uppercase
-      const numRequests = 120;
-      for (let i = 0; i < numRequests; i++) {
-        healthService.getHealth.mockResolvedValueOnce(mockHealth);
-      }
-
-      const responses = [];
-      for (let i = 0; i < numRequests; i++) {
-        const res = await request(app).get("/api/v1/Health");
-        responses.push(res.status);
-      }
-
-      // All responses should be 200, none should be 429 (too many requests)
-      expect(responses).not.toContain(429);
+      expect(statuses.every((status) => status === 200)).toBe(true);
     });
 
     /**
      * Regression test: Ready endpoint with trailing slash and uppercase
      * Tests both normalizations together
      */
-    it("ready endpoint with trailing slash and uppercase bypasses rate limiting", async () => {
-      const mockReady = { status: "ok" };
+    it("answers ready in upper case with a trailing slash with 200 and never 429", async () => {
+      healthService.getReady.mockResolvedValue({ status: "ok" });
 
-      const app = createTestAppWithSecurity();
+      const statuses = await sendRepeatedly(
+        createTestAppWithSecurity(),
+        "get",
+        "/api/v1/READY/",
+        120
+      );
 
-      // Make 120 rapid requests to ready endpoint with combined variations
-      const numRequests = 120;
-      for (let i = 0; i < numRequests; i++) {
-        healthService.getReady.mockResolvedValueOnce(mockReady);
-      }
-
-      const responses = [];
-      for (let i = 0; i < numRequests; i++) {
-        const res = await request(app).get("/api/v1/READY/");
-        responses.push(res.status);
-      }
-
-      // All responses should be 200, none should be 429 (too many requests)
-      expect(responses).not.toContain(429);
+      expect(statuses.every((status) => status === 200)).toBe(true);
     });
   });
 
@@ -521,8 +525,8 @@ describe("Health Routes", () => {
 
       expect(res.body).toHaveProperty("success", true);
       expect(res.body).toHaveProperty("message", "Success");
-      expect(res.body).toHaveProperty("data");
-      expect(res.body).toHaveProperty("timestamp");
+      expect(res.body).toHaveProperty("data", mockHealth);
+      expect(res.body).toHaveProperty("timestamp", expect.any(String));
     });
 
     /**
@@ -538,8 +542,8 @@ describe("Health Routes", () => {
 
       expect(res.body).toHaveProperty("success", false);
       expect(res.body).toHaveProperty("data", null);
-      expect(res.body).toHaveProperty("message");
-      expect(res.body).toHaveProperty("timestamp");
+      expect(res.body).toHaveProperty("message", "Database is not ready");
+      expect(res.body).toHaveProperty("timestamp", expect.any(String));
     });
   });
 });

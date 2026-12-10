@@ -118,6 +118,40 @@ describe("Health routes with the real health service", () => {
     expect(res.body.data.status).toBe("ok");
   });
 
+  /**
+   * Issue 2 edge case 3: called immediately after the server starts, the endpoint
+   * reports a small positive uptime rather than zero, a negative or a rounded value.
+   * process.uptime is pinned so the assertion does not depend on real elapsed time.
+   */
+  it("serves GET /api/v1/health with a small positive uptime just after startup", async () => {
+    const uptime = vi.spyOn(process, "uptime").mockReturnValue(0.004);
+
+    const res = await request(createApp()).get("/api/v1/health");
+
+    expect(res.status).toBe(200);
+    expect(res.body.data.uptime).toBe(0.004);
+    expect(res.body.data.uptime).toBeGreaterThan(0);
+    uptime.mockRestore();
+  });
+
+  /**
+   * Issue 3 edge case 4: uptime increases over time, measured at two points
+   * through the real service, with the clock pinned so the test is deterministic
+   */
+  it("serves GET /api/v1/health with an uptime that grows between two requests", async () => {
+    const uptime = vi.spyOn(process, "uptime").mockReturnValueOnce(1.5).mockReturnValueOnce(62.25);
+    const app = createApp();
+
+    const first = await request(app).get("/api/v1/health");
+    const second = await request(app).get("/api/v1/health");
+
+    expect(first.body.data.uptime).toBe(1.5);
+    expect(second.body.data.uptime).toBe(62.25);
+    expect(second.body.data.uptime).toBeGreaterThan(first.body.data.uptime);
+    expect(uptime).toHaveBeenCalledTimes(2);
+    uptime.mockRestore();
+  });
+
   it("serves GET /api/v1/ready with 200 when the Prisma probe succeeds", async () => {
     db.prisma.$queryRaw.mockResolvedValue([{ 1: 1 }]);
 
@@ -175,6 +209,15 @@ describe("Health routes with the real health service", () => {
 
   it("keeps answering HEAD /api/v1/health with 200 and never 429 under 105 rapid requests", async () => {
     const statuses = await sendRepeatedly(createApp(), "head", "/api/v1/health", 105);
+
+    expect(statuses).not.toContain(429);
+    expect(statuses.every((status) => status === 200)).toBe(true);
+  });
+
+  it("keeps answering HEAD /api/v1/ready with 200 and never 429 under 105 rapid requests", async () => {
+    db.prisma.$queryRaw.mockResolvedValue([{ 1: 1 }]);
+
+    const statuses = await sendRepeatedly(createApp(), "head", "/api/v1/ready", 105);
 
     expect(statuses).not.toContain(429);
     expect(statuses.every((status) => status === 200)).toBe(true);

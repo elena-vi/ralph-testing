@@ -266,11 +266,12 @@ DELETE /project/:id      Delete project
 
 ### Health & Readiness
 
-The health and readiness endpoints are designed for load balancers and orchestration systems (Kubernetes, Docker Swarm, etc.) to monitor server availability and database connectivity. Both endpoints bypass the global rate limiter to ensure monitoring systems can poll frequently without being throttled. The bypass is the `skip` predicate on the rate limiter in `src/server/middleware/security.js`, which exempts `GET` and `HEAD` requests to exactly these two paths, built from the `apiPrefix` in `src/server/config/index.js` so it follows the router's mount point. `HEAD` is exempt because Express answers it on these `GET` routes, so a `HEAD`-based health check (for example HAProxy's `option httpchk HEAD`) is never throttled either. Any other method against those paths is still rate limited.
+The health and readiness endpoints are designed for load balancers and orchestration systems (Kubernetes, Docker Swarm, etc.) to monitor server availability and database connectivity. Both endpoints bypass the global rate limiter, 100 requests per 15 minutes per IP as configured in `src/server/config/index.js`, so monitoring systems can poll frequently without being throttled. The bypass is the `skip` predicate on the rate limiter in `src/server/middleware/security.js`, which exempts `GET` and `HEAD` requests to exactly these two paths, built from the `apiPrefix` in `src/server/config/index.js` so it follows the router's mount point. `HEAD` is exempt because Express answers it on these `GET` routes, so a `HEAD`-based health check (for example HAProxy's `option httpchk HEAD`) is never throttled either. Any other method against those paths is still rate limited.
 
 ```
 GET    /health          Server health status with uptime and version
 GET    /ready           Server readiness status (database connectivity)
+HEAD   /health, /ready  The same two routes, headers only, also exempt from the limiter
 ```
 
 #### GET /health
@@ -291,6 +292,10 @@ Returns the current health status including server uptime and application versio
 }
 ```
 
+`uptime` is seconds since the process started, reported unrounded, so a server that has just come up reports a fraction of a second rather than zero. `version` is read from `package.json` at startup by `src/server/config/index.js`.
+
+This endpoint never touches the database, so it still answers 200 while PostgreSQL is unreachable. Use `/ready` to gate traffic on database connectivity. If the health check itself fails, the endpoint answers 500 with the fixed message `"Failed to retrieve health status"`.
+
 **Use Cases:**
 - Monitoring systems polling server health
 - Load balancers determining if instance is alive
@@ -300,7 +305,7 @@ Returns the current health status including server uptime and application versio
 
 #### GET /ready
 
-Returns the server readiness status by checking database connectivity. Returns 200 if ready, 503 if database is unavailable.
+Returns the server readiness status by checking database connectivity. Returns 200 if ready, 503 if database is unavailable. The check is a `SELECT 1` issued through Prisma by `src/server/services/health.service.js`, so it reflects whether the database is actually answering rather than whether a connection string is configured.
 
 **Success Response (200):**
 ```json
@@ -324,7 +329,7 @@ Returns the server readiness status by checking database connectivity. Returns 2
 }
 ```
 
-The 503 `message` is deliberately fixed, because the underlying driver error can carry the database host, port, name and username, and this endpoint is unauthenticated and exempt from rate limiting. The underlying reason is logged server-side as a warning, and it is returned in the body only when `NODE_ENV` is `development`.
+The 503 `message` is deliberately fixed, because the underlying driver error can carry the database host, port, name and username, and this endpoint is unauthenticated and exempt from rate limiting. The underlying reason is logged server-side as a warning, and it is returned in the body only when `NODE_ENV` is `development` or unset, which `src/server/config/index.js` treats as development.
 
 **Use Cases:**
 - Kubernetes liveness/readiness probes
