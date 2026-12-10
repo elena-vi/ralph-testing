@@ -5,6 +5,12 @@
  * Tests for the health and ready endpoints.
  * Covers happy path, edge cases, and error scenarios.
  * Mocks the healthService and database to ensure no database is required.
+ *
+ * Convention: a stubbed service call always resolves with a copy of the payload,
+ * `{ ...mockHealth }` rather than `mockHealth`, so the route never holds the
+ * object an assertion later compares the response against. Handing over the same
+ * object aliases the two, which makes the assertion blind to the route mutating
+ * the service's result in place.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
@@ -125,7 +131,7 @@ describe("Health Routes", () => {
         uptime: 123.45,
         version: expectedVersion,
       };
-      healthService.getHealth.mockResolvedValueOnce(mockHealth);
+      healthService.getHealth.mockResolvedValueOnce({ ...mockHealth });
 
       const app = createTestApp();
       const res = await request(app).get("/api/v1/health");
@@ -148,7 +154,7 @@ describe("Health Routes", () => {
         uptime: 1.23,
         version: expectedVersion,
       };
-      healthService.getHealth.mockResolvedValueOnce(mockHealth);
+      healthService.getHealth.mockResolvedValueOnce({ ...mockHealth });
 
       const app = createTestApp();
       const res = await request(app).get("/api/v1/health");
@@ -170,7 +176,7 @@ describe("Health Routes", () => {
         uptime: 0.004,
         version: expectedVersion,
       };
-      healthService.getHealth.mockResolvedValueOnce(mockHealth);
+      healthService.getHealth.mockResolvedValueOnce({ ...mockHealth });
 
       const app = createTestApp();
       const res = await request(app).get("/api/v1/health");
@@ -190,7 +196,7 @@ describe("Health Routes", () => {
         uptime: 86400 * 30, // 30 days in seconds
         version: expectedVersion,
       };
-      healthService.getHealth.mockResolvedValueOnce(mockHealth);
+      healthService.getHealth.mockResolvedValueOnce({ ...mockHealth });
 
       const app = createTestApp();
       const res = await request(app).get("/api/v1/health");
@@ -207,7 +213,9 @@ describe("Health Routes", () => {
     it("serves a fresh uptime on each request rather than repeating the first", async () => {
       const first = { status: "ok", uptime: 1.25, version: expectedVersion };
       const second = { status: "ok", uptime: 61.75, version: expectedVersion };
-      healthService.getHealth.mockResolvedValueOnce(first).mockResolvedValueOnce(second);
+      healthService.getHealth
+        .mockResolvedValueOnce({ ...first })
+        .mockResolvedValueOnce({ ...second });
 
       const app = createTestApp();
       const firstRes = await request(app).get("/api/v1/health");
@@ -262,7 +270,7 @@ describe("Health Routes", () => {
      */
     it("returns 200 with ready status when database is healthy", async () => {
       const mockReady = { status: "ok" };
-      healthService.getReady.mockResolvedValueOnce(mockReady);
+      healthService.getReady.mockResolvedValueOnce({ ...mockReady });
 
       const app = createTestApp();
       const res = await request(app).get("/api/v1/ready");
@@ -281,7 +289,7 @@ describe("Health Routes", () => {
      */
     it("returns response with ISO8601 timestamp", async () => {
       const mockReady = { status: "ok" };
-      healthService.getReady.mockResolvedValueOnce(mockReady);
+      healthService.getReady.mockResolvedValueOnce({ ...mockReady });
 
       const app = createTestApp();
       const res = await request(app).get("/api/v1/ready");
@@ -377,7 +385,7 @@ describe("Health Routes", () => {
         uptime: 5.0,
         version: expectedVersion,
       };
-      healthService.getHealth.mockResolvedValue(mockHealth);
+      healthService.getHealth.mockResolvedValue({ ...mockHealth });
 
       const statuses = await sendRepeatedly(
         createTestAppWithSecurity(),
@@ -536,7 +544,7 @@ describe("Health Routes", () => {
         uptime: 10.5,
         version: expectedVersion,
       };
-      healthService.getHealth.mockResolvedValueOnce(mockHealth);
+      healthService.getHealth.mockResolvedValueOnce({ ...mockHealth });
 
       const app = createTestApp();
       const res = await request(app).get("/api/v1/health");
