@@ -152,7 +152,7 @@ The Ralph Wiggum loop is the iterative development workflow used to implement fe
 
 ### Post-loop
 
-Once every issue is complete and the PR is open, wait for the GitHub Actions `gates` job defined in `.github/workflows/ci.yml` to report. If CI fails, the failure goes back to the implementing agent, who fixes it, re-runs the gates locally and commits. There is no separate DevOps sign-off in this repository, because it has no infrastructure and a single CI job.
+Once every issue is complete and the PR is open, wait for CI with `gh pr checks <number> --watch`, which returns once every check has finished, rather than a polling loop of your own. The one check is the `gates` job in `.github/workflows/ci.yml`, which `gh pr checks` reports by its display name, `Quality gates`. If it says no checks are reported yet, wait 30 seconds and run it again. If CI fails, the failure goes back to the implementing agent, who fixes it, re-runs the gates locally and commits. There is no separate DevOps sign-off in this repository, because it has no infrastructure and a single CI job.
 
 ### Post-PR review, invoking the `tech-lead` agent
 
