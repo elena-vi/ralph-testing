@@ -7,7 +7,7 @@
  * Mocks the healthService and database to ensure no database is required.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
 
@@ -159,6 +159,17 @@ describe("Health Routes", () => {
   });
 
   describe("GET /api/v1/ready", () => {
+    let warnLog;
+
+    beforeEach(() => {
+      // The route logs every readiness failure server-side; keep the test output clean
+      warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
+    });
+
+    afterEach(() => {
+      warnLog.mockRestore();
+    });
+
     /**
      * AC-2: GET /ready returns 200 with status when database is healthy
      */
@@ -193,11 +204,13 @@ describe("Health Routes", () => {
     });
 
     /**
-     * AC-3: GET /ready returns 503 with reason message when database is unavailable
+     * AC-3: GET /ready returns 503 with a non-revealing message when the database
+     * is unavailable. Vitest runs with NODE_ENV=test, so config.isDevelopment is
+     * false and the service's raw reason must not reach the body.
      */
-    it("returns 503 with error message when database is unavailable", async () => {
+    it("returns 503 with a fixed message that withholds the database reason", async () => {
       const error = new Error("Database is not ready");
-      error.reason = "Connection refused: could not connect to database";
+      error.reason = "Can't reach database server at db.internal:5432";
       healthService.getReady.mockRejectedValueOnce(error);
 
       const app = createTestApp();
@@ -207,9 +220,10 @@ describe("Health Routes", () => {
       expect(res.body).toEqual({
         success: false,
         data: null,
-        message: "Connection refused: could not connect to database",
+        message: "Database is not ready",
         timestamp: expect.any(String),
       });
+      expect(JSON.stringify(res.body)).not.toContain("db.internal:5432");
     });
 
     /**
@@ -228,9 +242,10 @@ describe("Health Routes", () => {
     });
 
     /**
-     * Edge case: various database error reasons
+     * Edge case: whatever reason the service supplies, the body carries the same
+     * fixed message outside development
      */
-    it("returns different error messages for different database failures", async () => {
+    it("returns the same fixed message for every database failure reason", async () => {
       const scenarios = [
         { reason: "ECONNREFUSED" },
         { reason: "ENOTFOUND" },
@@ -247,7 +262,8 @@ describe("Health Routes", () => {
         const res = await request(app).get("/api/v1/ready");
 
         expect(res.status).toBe(503);
-        expect(res.body.message).toBe(scenario.reason);
+        expect(res.body.message).toBe("Database is not ready");
+        expect(res.body.message).not.toContain(scenario.reason);
       }
     });
 
@@ -264,6 +280,7 @@ describe("Health Routes", () => {
 
       expect(res.status).toBe(503);
       expect(res.body.success).toBe(false);
+      expect(res.body.message).toBe("Database is not ready");
     });
   });
 

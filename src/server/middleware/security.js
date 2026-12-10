@@ -25,6 +25,27 @@ const RATE_LIMIT_EXEMPT_PATHS = ["health", "ready"].map((endpoint) =>
 );
 
 /**
+ * The only method the exempt endpoints answer, so the bypass is no wider than a
+ * health checker needs and other methods against those paths stay throttled
+ * @constant {string}
+ */
+const RATE_LIMIT_EXEMPT_METHOD = "GET";
+
+/**
+ * Decide whether a request bypasses the rate limiter
+ * The path is normalized to handle the case-insensitive and trailing slash
+ * variations Express's default non-strict routing accepts.
+ * @param {Object} req - Express request object
+ * @returns {boolean} True when the request is an exempt health check
+ */
+function isExemptFromRateLimit(req) {
+  return (
+    req.method === RATE_LIMIT_EXEMPT_METHOD &&
+    RATE_LIMIT_EXEMPT_PATHS.includes(normalizePath(req.path))
+  );
+}
+
+/**
  * Array of security middleware functions
  * Includes helmet for HTTP headers and rate limiting
  * @constant {Array<Function>}
@@ -34,15 +55,13 @@ export const securityMiddleware = [
   helmet(),
 
   // Rate limiting to prevent abuse
-  // Health and ready endpoints are skipped to allow continuous monitoring
+  // GET requests to the health and ready endpoints are skipped to allow
+  // continuous monitoring; every other method against them is still limited
   rateLimit({
     windowMs: config.security.rateLimitWindowMs,
     max: config.security.rateLimitMax,
     message: "Too many requests from this IP, please try again later",
-    skip: (req) =>
-      // Normalize the path to handle case-insensitive and trailing slash variations,
-      // matching Express's default non-strict, case-insensitive routing
-      RATE_LIMIT_EXEMPT_PATHS.includes(normalizePath(req.path)),
+    skip: isExemptFromRateLimit,
   }),
 ];
 

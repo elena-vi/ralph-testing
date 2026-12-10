@@ -266,7 +266,7 @@ DELETE /project/:id      Delete project
 
 ### Health & Readiness
 
-The health and readiness endpoints are designed for load balancers and orchestration systems (Kubernetes, Docker Swarm, etc.) to monitor server availability and database connectivity. Both endpoints bypass the global rate limiter to ensure monitoring systems can poll frequently without being throttled. The bypass is the `skip` predicate on the rate limiter in `src/server/middleware/security.js`, which exempts exactly these two paths, built from the `apiPrefix` in `src/server/config/index.js` so it follows the router's mount point.
+The health and readiness endpoints are designed for load balancers and orchestration systems (Kubernetes, Docker Swarm, etc.) to monitor server availability and database connectivity. Both endpoints bypass the global rate limiter to ensure monitoring systems can poll frequently without being throttled. The bypass is the `skip` predicate on the rate limiter in `src/server/middleware/security.js`, which exempts `GET` requests to exactly these two paths, built from the `apiPrefix` in `src/server/config/index.js` so it follows the router's mount point. Any other method against those paths is still rate limited.
 
 ```
 GET    /health          Server health status with uptime and version
@@ -319,10 +319,12 @@ Returns the server readiness status by checking database connectivity. Returns 2
 {
   "success": false,
   "data": null,
-  "message": "Connection refused: could not connect to database",
+  "message": "Database is not ready",
   "timestamp": "2026-01-18T12:00:00.000Z"
 }
 ```
+
+The 503 `message` is deliberately fixed, because the underlying driver error can carry the database host, port, name and username, and this endpoint is unauthenticated and exempt from rate limiting. The underlying reason is logged server-side as a warning, and it is returned in the body only when `NODE_ENV` is `development`.
 
 **Use Cases:**
 - Kubernetes liveness/readiness probes

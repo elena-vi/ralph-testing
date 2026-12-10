@@ -10,7 +10,7 @@
  * Prisma is mocked, so these tests need no PostgreSQL instance.
  */
 
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
 import express from "express";
 import request from "supertest";
 import { readFileSync } from "fs";
@@ -36,6 +36,11 @@ const packageVersion = JSON.parse(readFileSync(packageJsonPath, "utf8")).version
 
 const ISO_8601 = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/;
 
+// Mirrors a Prisma P1001, which carries the database host and port
+const PRISMA_FAILURE = "Can't reach database server at db.internal:5432";
+const PRISMA_DETAIL = "db.internal:5432";
+const NOT_READY_MESSAGE = "Database is not ready";
+
 /**
  * Build an app wired the way src/server/index.js wires it, with the rate limiter
  * applied before the versioned router
@@ -50,19 +55,40 @@ function createApp() {
 }
 
 /**
- * Send the same GET request repeatedly and collect the status codes
+ * Send the same request repeatedly and collect the status codes
  * @param {import('express').Express} app - The application under test
+ * @param {string} method - Lowercase HTTP method to send, for example "get" or "post"
  * @param {string} path - Request path
  * @param {number} count - Number of requests to send
  * @returns {Promise<Array<number>>} The status code of every response, in order
  */
-async function getRepeatedly(app, path, count) {
+async function sendRepeatedly(app, method, path, count) {
   const statuses = [];
   for (let i = 0; i < count; i++) {
-    const res = await request(app).get(path);
+    const res = await request(app)[method](path);
     statuses.push(res.status);
   }
   return statuses;
+}
+
+/**
+ * Build an app on a fresh module graph, so src/server/config/index.js re-reads
+ * NODE_ENV and config.isDevelopment is recomputed for this app
+ * @param {string} nodeEnv - Value NODE_ENV takes while the modules load
+ * @returns {Promise<{app: import('express').Express, prisma: Object}>} The app and
+ *   the mocked Prisma surface that app's health service will call
+ */
+async function createAppForEnv(nodeEnv) {
+  vi.stubEnv("NODE_ENV", nodeEnv);
+  vi.resetModules();
+  const { default: freshDb } = await import("../services/database.js");
+  const { default: freshRoutes } = await import("../routes/v1/index.js");
+  const { default: freshConfig } = await import("../config/index.js");
+
+  const app = express();
+  app.use(express.json());
+  app.use(freshConfig.apiPrefix, freshRoutes);
+  return { app, prisma: freshDb.prisma };
 }
 
 describe("Health routes with the real health service", () => {
@@ -106,10 +132,11 @@ describe("Health routes with the real health service", () => {
     });
   });
 
-  it("answers GET /api/v1/ready with 503 and the failure reason when the database drops mid-operation", async () => {
+  it("answers GET /api/v1/ready with 503 and a non-revealing reason when the database drops mid-operation", async () => {
     db.prisma.$queryRaw
       .mockResolvedValueOnce([{ 1: 1 }])
-      .mockRejectedValueOnce(new Error("Can't reach database server"));
+      .mockRejectedValueOnce(new Error(PRISMA_FAILURE));
+    const warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
     const app = createApp();
 
     const healthy = await request(app).get("/api/v1/ready");
@@ -120,27 +147,84 @@ describe("Health routes with the real health service", () => {
     expect(unavailable.body).toEqual({
       success: false,
       data: null,
-      message: "Can't reach database server",
+      message: NOT_READY_MESSAGE,
       timestamp: expect.stringMatching(ISO_8601),
     });
+    expect(JSON.stringify(unavailable.body)).not.toContain(PRISMA_DETAIL);
+    warnLog.mockRestore();
   });
 
   it("keeps answering GET /api/v1/ready with 503 and never 429 under 120 rapid requests", async () => {
     db.prisma.$queryRaw.mockRejectedValue(new Error("Connection refused"));
     // The route logs every readiness failure, which would otherwise print 120 times
-    const errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+    const warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
 
-    const statuses = await getRepeatedly(createApp(), "/api/v1/ready", 120);
+    const statuses = await sendRepeatedly(createApp(), "get", "/api/v1/ready", 120);
 
     expect(statuses).not.toContain(429);
     expect(statuses.every((status) => status === 503)).toBe(true);
-    errorLog.mockRestore();
+    warnLog.mockRestore();
   });
 
   it("keeps answering GET /api/v1/health with 200 and never 429 under 120 rapid requests", async () => {
-    const statuses = await getRepeatedly(createApp(), "/api/v1/health", 120);
+    const statuses = await sendRepeatedly(createApp(), "get", "/api/v1/health", 120);
 
     expect(statuses).not.toContain(429);
     expect(statuses.every((status) => status === 200)).toBe(true);
+  });
+
+  it("still rate limits a non-GET flood against the exempt health path", async () => {
+    const statuses = await sendRepeatedly(createApp(), "post", "/api/v1/health", 105);
+
+    expect(statuses).toContain(429);
+  });
+});
+
+describe("Readiness failure detail by environment", () => {
+  let warnLog;
+  let errorLog;
+
+  beforeEach(() => {
+    warnLog = vi.spyOn(console, "warn").mockImplementation(() => {});
+    errorLog = vi.spyOn(console, "error").mockImplementation(() => {});
+  });
+
+  afterEach(() => {
+    warnLog.mockRestore();
+    errorLog.mockRestore();
+    vi.unstubAllEnvs();
+    vi.resetModules();
+  });
+
+  it("withholds the Prisma reason from the 503 body outside development", async () => {
+    const { app, prisma } = await createAppForEnv("production");
+    prisma.$queryRaw.mockRejectedValue(new Error(PRISMA_FAILURE));
+
+    const res = await request(app).get("/api/v1/ready");
+
+    expect(res.status).toBe(503);
+    expect(res.body.message).toBe(NOT_READY_MESSAGE);
+    expect(JSON.stringify(res.body)).not.toContain(PRISMA_DETAIL);
+  });
+
+  it("returns the Prisma reason in the 503 body in development", async () => {
+    const { app, prisma } = await createAppForEnv("development");
+    prisma.$queryRaw.mockRejectedValue(new Error(PRISMA_FAILURE));
+
+    const res = await request(app).get("/api/v1/ready");
+
+    expect(res.status).toBe(503);
+    expect(res.body.message).toBe(PRISMA_FAILURE);
+  });
+
+  it("logs the withheld reason once as a warning, without a stack trace", async () => {
+    const { app, prisma } = await createAppForEnv("production");
+    prisma.$queryRaw.mockRejectedValue(new Error(PRISMA_FAILURE));
+
+    await request(app).get("/api/v1/ready");
+
+    expect(warnLog).toHaveBeenCalledTimes(1);
+    expect(warnLog.mock.calls[0].join(" ")).toContain(PRISMA_DETAIL);
+    expect(errorLog).not.toHaveBeenCalled();
   });
 });

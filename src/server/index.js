@@ -111,7 +111,7 @@ httpServer.listen(config.port, () => {
   console.log(`
 🚀 Server running on port ${config.port}
 📦 Environment: ${config.nodeEnv}
-🔗 API: http://localhost:${config.port}/api/v1
+🔗 API: http://localhost:${config.port}${config.apiPrefix}
 ${config.isDevelopment ? "🛠️  Development mode - hot reload enabled" : ""}
   `);
 });
